@@ -114,3 +114,21 @@ def test_cross_vision_to_textract():
 if __name__ == "__main__":
     test_textract_roundtrip()
     test_cross_vision_to_textract()
+
+
+def test_textract_without_page_blocks():
+    """A response without PAGE blocks is grouped into pages by each LINE's "Page"."""
+    blocks = [b for b in TEXTRACT["Blocks"] if b["BlockType"] != "PAGE"]
+    doc = tx_parse.parse({"Blocks": blocks})
+    assert [ln.text for ln in doc.pages[0].blocks[0].lines] == ["Hello world", "Bye"]
+    assert [w.text for w in doc.pages[0].blocks[0].lines[0].words] == ["Hello", "world"]
+    assert doc.pages[0].provider_meta == {"synthetic": True}
+
+    two = [dict(b, Page=2) if b.get("Id") == "line-2" else b for b in blocks]
+    doc = tx_parse.parse({"Blocks": two})
+    assert [[ln.text for ln in p.blocks[0].lines] for p in doc.pages] == [["Hello world"], ["Bye"]]
+
+
+def test_textract_page_blocks_take_precedence():
+    doc = tx_parse.parse(TEXTRACT)
+    assert len(doc.pages) == 1 and doc.pages[0].provider_meta == {}
