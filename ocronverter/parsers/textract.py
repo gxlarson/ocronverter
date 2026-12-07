@@ -55,42 +55,54 @@ def _children(block: dict, by_id: dict) -> list[dict]:
 
 
 def parse(response: dict) -> Document:
-    """Parse a Textract response dict (must contain a "Blocks" list)."""
+    """Parse a Textract response dict (must contain a "Blocks" list).
+
+    Lines are read through their PAGE block. A response without PAGE blocks (for
+    example one assembled by hand from LINE and WORD blocks) is grouped into
+    pages by each LINE block's "Page" number instead, defaulting to 1.
+    """
     doc = Document(source_format=SOURCE_FORMAT)
     blocks = (response or {}).get("Blocks", [])
     by_id = {b["Id"]: b for b in blocks if "Id" in b}
 
-    for pblock in blocks:
-        if pblock.get("BlockType") != "PAGE":
-            continue
-        page = Page(width=0, height=0, unit="normalized", id=pblock.get("Id"))
+    pages: list[tuple[str | None, list[dict], dict]] = [
+        (p.get("Id"), _children(p, by_id), {})
+        for p in blocks if p.get("BlockType") == "PAGE"]
+    if not pages:
+        by_page: dict[int, list[dict]] = {}
+        for b in blocks:
+            if b.get("BlockType") == "LINE":
+                by_page.setdefault(b.get("Page", 1), []).append(b)
+        pages = [(None, by_page[n], {"synthetic": True}) for n in sorted(by_page)]
 
-        lines = []
-        for lblock in _children(pblock, by_id):
-            if lblock.get("BlockType") != "LINE":
-                continue
-            words = []
-            word_blocks = [w for w in _children(lblock, by_id)
-                           if w.get("BlockType") == "WORD"]
-            for wi, wblock in enumerate(word_blocks):
-                is_last = wi == len(word_blocks) - 1
-                words.append(Word(
-                    text=wblock.get("Text", ""),
-                    confidence=_conf(wblock),
-                    geometry=_geom(wblock.get("Geometry")),
-                    break_after=Break.EOL if is_last else Break.SPACE,
-                    id=wblock.get("Id"),
-                ))
-            line = Line(
-                text=lblock.get("Text", ""),
-                confidence=_conf(lblock),
-                geometry=_geom(lblock.get("Geometry")),
-                break_after=Break.LINE_BREAK,
-                words=words,
-                id=lblock.get("Id"),
-            )
-            lines.append(line)
-
+    for page_id, children, meta in pages:
+        page = Page(width=0, height=0, unit="normalized", id=page_id,
+                    provider_meta=meta)
+        lines = [_line(lblock, by_id) for lblock in children
+                 if lblock.get("BlockType") == "LINE"]
         page.blocks = [wrap_lines_in_block(lines)] if lines else []
         doc.pages.append(page)
     return doc
+
+
+def _line(lblock: dict, by_id: dict) -> Line:
+    words = []
+    word_blocks = [w for w in _children(lblock, by_id)
+                   if w.get("BlockType") == "WORD"]
+    for wi, wblock in enumerate(word_blocks):
+        is_last = wi == len(word_blocks) - 1
+        words.append(Word(
+            text=wblock.get("Text", ""),
+            confidence=_conf(wblock),
+            geometry=_geom(wblock.get("Geometry")),
+            break_after=Break.EOL if is_last else Break.SPACE,
+            id=wblock.get("Id"),
+        ))
+    return Line(
+        text=lblock.get("Text", ""),
+        confidence=_conf(lblock),
+        geometry=_geom(lblock.get("Geometry")),
+        break_after=Break.LINE_BREAK,
+        words=words,
+        id=lblock.get("Id"),
+    )
